@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "SimpleReply AI Assistant",
+  "version": "1.0",
+  "description": "Generate smart replies directly inside WhatsApp Web.",
+
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
+
+  "host_permissions": [
+    "http://localhost:5173/*",
+    "http://127.0.0.1:5173/*"
+  ],
+
+  "action": {
+    "default_title": "SimpleReply AI Assistant",
+    "default_popup": "popup.html"
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+
+  "background": {
+    "service_worker": "background.js"
+  },
+
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "back.svg",
+        "copy.svg",
+        "regenerate.svg",
+        "info.svg",
+        "preference.svg",
+        "more.svg",
+        "auth.html",
+        "auth.js"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}
