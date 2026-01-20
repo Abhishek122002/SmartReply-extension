@@ -6,6 +6,9 @@ console.log("SimpleReply Extension Loaded");
 const AUTH_TOKEN_KEY = "sr_auth_token";
 const DAILY_LIMIT = 8;
 
+// ✅ NEW: preferences persistence key
+const PREF_STORAGE_KEY = "sr_preferences";
+
 /* =====================================================
    GLOBAL STATE
 ===================================================== */
@@ -30,6 +33,75 @@ function safeIcon(file) {
     return "";
   }
 }
+
+/* =====================================================
+   ✅ PREFERENCE PERSISTENCE (NEW)
+===================================================== */
+function savePreferences() {
+  const prefs = {
+    tones: Array.from(selectedTones),
+    length: selectedLength,
+    emailMode: emailModeEnabled,
+  };
+
+  chrome.storage.local.set({ [PREF_STORAGE_KEY]: prefs }, () => {
+    console.log("✅ Preferences saved:", prefs);
+  });
+}
+
+function loadPreferences(callback) {
+  chrome.storage.local.get([PREF_STORAGE_KEY], (res) => {
+    const prefs = res[PREF_STORAGE_KEY];
+
+    if (!prefs) {
+      console.log("ℹ️ No saved preferences found, using defaults");
+      callback?.();
+      return;
+    }
+
+    console.log("✅ Preferences loaded:", prefs);
+
+    // restore tones
+    selectedTones.clear();
+    (prefs.tones || []).forEach((t) => selectedTones.add(t));
+
+    // restore length
+    selectedLength = prefs.length || "short";
+
+    // restore email mode
+    emailModeEnabled = !!prefs.emailMode;
+
+    callback?.();
+  });
+}
+
+// ✅ load preferences once on script load
+loadPreferences();
+
+/* =====================================================
+   ✅ LOGOUT SYNC FIX (NEW)
+   If website token does NOT exist, remove extension token.
+===================================================== */
+function syncLogoutFromWebsite() {
+  // Ask background if website has token
+  chrome.runtime.sendMessage({ type: "SR_GET_WEBSITE_AUTH" }, (response) => {
+    const websiteToken = response?.token;
+
+    // If website token exists, user is still logged in -> do nothing
+    if (websiteToken) return;
+
+    // If website token missing, user logged out -> clear extension token
+    chrome.storage.local.get([AUTH_TOKEN_KEY], (res) => {
+      if (res[AUTH_TOKEN_KEY]) {
+        console.log("🚪 Website logged out -> clearing extension token");
+        chrome.storage.local.remove([AUTH_TOKEN_KEY]);
+      }
+    });
+  });
+}
+
+// ✅ Run at load + after refresh automatically
+syncLogoutFromWebsite();
 
 /* =====================================================
    DAILY LIMIT
@@ -99,50 +171,30 @@ function removeFloatBtn() {
 }
 
 /* =====================================================
-   ✅ AUTH CHECK (FLOW-3 FINAL FIX + REFRESH LOGOUT FIX)
+   ✅ AUTH CHECK (FLOW-3 FINAL FIX) - UNCHANGED LOGIC
 ===================================================== */
 function checkAuthAndOpen() {
-  // ✅ Safety guard (important)
   if (!window.chrome?.storage?.local) {
     console.log("❌ chrome.storage.local not available in this context");
     showLoginCard();
-    return; // ✅ IMPORTANT: stop function here
+    return;
   }
 
   chrome.storage.local.get([AUTH_TOKEN_KEY], (res) => {
-    const extensionToken = res[AUTH_TOKEN_KEY];
+    const token = res[AUTH_TOKEN_KEY];
 
-    console.log("✅ [Flow] Extension storage token =", extensionToken);
+    console.log("✅ [Flow] Extension storage token =", token);
 
-    // ✅ If extension token exists, we MUST confirm website is still logged-in
-    if (extensionToken) {
-      console.log("⚡ [Refresh Fix] Extension token exists, verifying website login...");
-
-      chrome.runtime.sendMessage({ type: "SR_GET_WEBSITE_AUTH" }, (response) => {
-        console.log("✅ [Refresh Fix] Website auth response =", response);
-
-        const websiteToken = response?.token;
-
-        // ✅ Website still logged in → open reply box
-        if (websiteToken) {
-          console.log("✅ [Refresh Fix] Website still logged in ✅ Opening box...");
-          openReplyBox();
-          return;
-        }
-
-        // ❌ Website logged out → clear extension token → show login card
-        console.log("❌ [Refresh Fix] Website logged out ❌ Clearing extension token...");
-
-        chrome.storage.local.remove([AUTH_TOKEN_KEY], () => {
-          showLoginCard();
-        });
-      });
-
+    // ✅ Flow-1: already logged in via extension
+    if (token) {
+      console.log("✅ [Flow-1] Token exists in extension. Opening box...");
+      openReplyBox();
       return;
     }
 
-    // ✅ No extension token → ask background for website token
-    console.log("⚡ [Flow-3] No extension token. Asking background for website token...");
+    console.log(
+      "⚡ [Flow-3] No extension token. Asking background for website token..."
+    );
 
     chrome.runtime.sendMessage({ type: "SR_GET_WEBSITE_AUTH" }, (response) => {
       console.log("✅ [Flow-3] Background response =", response);
@@ -150,7 +202,9 @@ function checkAuthAndOpen() {
       const websiteToken = response?.token;
 
       if (websiteToken) {
-        console.log("✅ [Flow-3] Website token FOUND ✅ Saving to extension storage...");
+        console.log(
+          "✅ [Flow-3] Website token FOUND ✅ Saving to extension storage..."
+        );
 
         chrome.storage.local.set({ [AUTH_TOKEN_KEY]: websiteToken }, () => {
           console.log("✅ [Flow-3] Saved token. Opening box...");
@@ -206,37 +260,42 @@ function showLoginCard() {
 function openReplyBox() {
   removeReplyBox();
 
-  replyBox = document.createElement("div");
-  replyBox.className = "simplereply-box-float";
+  // ✅ ensure saved prefs are loaded BEFORE UI opens
+  loadPreferences(() => {
+    replyBox = document.createElement("div");
+    replyBox.className = "simplereply-box-float";
 
-  replyBox.innerHTML = `
-    <div id="sr-title" class="sr-header-row">
-      <span>Key Points Include</span>
-      <img src="${safeIcon("preference.svg")}" id="sr-pref-btn" class="sr-icon-btn">
-    </div>
+    replyBox.innerHTML = `
+      <div id="sr-title" class="sr-header-row">
+        <span>Key Points Include</span>
+        <img src="${safeIcon(
+          "preference.svg"
+        )}" id="sr-pref-btn" class="sr-icon-btn">
+      </div>
 
-    <div class="sr-textarea-container">
-      <textarea id="sr-points" class="sr-input" placeholder="Add points...">${lastPoints}</textarea>
+      <div class="sr-textarea-container">
+        <textarea id="sr-points" class="sr-input" placeholder="Add points...">${lastPoints}</textarea>
 
-      <div id="sr-actions">
-        <div class="sr-bottom-bar">
-          <span class="sr-info">
-            <img src="${safeIcon("info.svg")}" class="sr-info-icon">
-            ${getRemainingGenerations()} left today
-          </span>
-          <button id="sr-generate" class="sr-generate-btn">➜</button>
+        <div id="sr-actions">
+          <div class="sr-bottom-bar">
+            <span class="sr-info">
+              <img src="${safeIcon("info.svg")}" class="sr-info-icon">
+              ${getRemainingGenerations()} left today
+            </span>
+            <button id="sr-generate" class="sr-generate-btn">➜</button>
+          </div>
         </div>
       </div>
-    </div>
-  `;
+    `;
 
-  positionReplyBox();
-  document.body.appendChild(replyBox);
+    positionReplyBox();
+    document.body.appendChild(replyBox);
 
-  document.querySelector("#sr-pref-btn").onclick = showPreferences;
-  document.querySelector("#sr-generate").onclick = generateReply;
+    document.querySelector("#sr-pref-btn").onclick = showPreferences;
+    document.querySelector("#sr-generate").onclick = generateReply;
 
-  setTimeout(() => document.querySelector("#sr-points")?.focus(), 50);
+    setTimeout(() => document.querySelector("#sr-points")?.focus(), 50);
+  });
 }
 
 /* =====================================================
@@ -270,7 +329,9 @@ function generateReply() {
 
       <div class="sr-btn-group">
         <button id="sr-regen" class="sr-pill-btn">
-          <img src="${safeIcon("regenerate.svg")}" class="sr-small-icon"> Regenerate
+          <img src="${safeIcon(
+            "regenerate.svg"
+          )}" class="sr-small-icon"> Regenerate
         </button>
 
         <button id="sr-copy" class="sr-pill-btn outline">
@@ -351,9 +412,10 @@ function showPreferences() {
   document.querySelectorAll(".sr-tone-pill").forEach((p) => {
     p.onclick = () => {
       const tone = p.dataset.tone;
-      selectedTones.has(tone)
-        ? selectedTones.delete(tone)
-        : selectedTones.add(tone);
+
+      selectedTones.has(tone) ? selectedTones.delete(tone) : selectedTones.add(tone);
+
+      savePreferences(); // ✅ save instantly
       showPreferences();
     };
   });
@@ -361,12 +423,16 @@ function showPreferences() {
   document.querySelectorAll(".sr-length-btn").forEach((b) => {
     b.onclick = () => {
       selectedLength = b.dataset.value;
+
+      savePreferences(); // ✅ save instantly
       showPreferences();
     };
   });
 
   document.querySelector("#sr-email").onchange = (e) => {
     emailModeEnabled = e.target.checked;
+
+    savePreferences(); // ✅ save instantly
   };
 }
 
@@ -403,9 +469,10 @@ function showToneMore() {
   document.querySelectorAll(".sr-tone-pill").forEach((p) => {
     p.onclick = () => {
       const tone = p.dataset.tone;
-      selectedTones.has(tone)
-        ? selectedTones.delete(tone)
-        : selectedTones.add(tone);
+
+      selectedTones.has(tone) ? selectedTones.delete(tone) : selectedTones.add(tone);
+
+      savePreferences(); // ✅ save instantly
       showToneMore();
     };
   });
@@ -438,8 +505,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 
       // ✅ remove pending state first (so it doesn't loop forever)
       chrome.storage.local.remove(["sr_pending_text", "sr_pending_open"], () => {
-        // ✅ IMPORTANT: this will now OPEN replybox only if logged-in
-        // otherwise it will show login/signup card properly
+        // ✅ IMPORTANT: open replybox only if logged-in, else show login/signup
         checkAuthAndOpen();
       });
     });
